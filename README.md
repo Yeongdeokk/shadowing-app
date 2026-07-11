@@ -15,7 +15,19 @@ MKV 영상 + 내장 영어 자막 + 영/한 스크립트 PDF → 모바일 브�
 
 앱 수정 후 배포는 `git push` 한 번 — 사용자는 새로고침만 하면 된다.
 스크립트/영상 데이터는 저장소에 올리지 않는다 (.gitignore로 제외).
-로컬에서 `docs/index.html`을 직접 열어도 동일하게 동작한다.
+로컬에서 `docs/index.html`을 직접 열어도 동일하게 동작한다 (Drive 버튼은 http에서만).
+
+### Google Drive 연동
+
+"Google Drive에서 선택" 버튼 → 구글 로그인 → Picker에서 공유받은 폴더의
+영상·스크립트 선택. `drive.file` 권한(사용자가 고른 파일만 접근, 비민감 범위)이라
+구글 앱 심사가 필요 없고, **접근 제어는 Drive 폴더 공유 설정을 그대로 따른다.**
+내려받은 영상은 Cache Storage에 저장되어 재방문 시 재다운로드하지 않는다.
+
+설정값은 `docs/index.html`의 `GD.CLIENT_ID`(OAuth 웹 클라이언트 ID),
+`GD.API_KEY`(Picker용 API 키). Google Cloud Console에서 발급하며, 승인된
+JavaScript 원본에 `https://yeongdeokk.github.io`가 등록되어 있어야 한다.
+두 값 모두 공개되어도 되는 값이다(원본 제한으로 보호).
 
 ## 다른 에피소드 전처리
 

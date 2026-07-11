@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>쉐도잉</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="https://apis.google.com/js/api.js" async defer></script>
 <style>
   :root {
     --bg: #111318;
@@ -52,6 +54,12 @@
     color: var(--dim); font-size: 16px; padding: 4px 8px; border: none;
     background: none; cursor: pointer;
   }
+  #gdProg {
+    display: none; background: var(--panel); border-radius: 12px;
+    padding: 12px 14px; font-size: 13px; color: var(--dim);
+  }
+  #gdBar { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin-bottom: 8px; }
+  #gdBar > div { height: 100%; background: var(--accent); width: 0%; transition: width .2s; }
   #startBtn {
     background: var(--accent); color: #fff; border: none; border-radius: 14px;
     padding: 16px; font-size: 16px; font-weight: 700; cursor: pointer; opacity: .35;
@@ -130,6 +138,11 @@
 <div id="loader">
   <h1>영어 쉐도잉</h1>
   <div id="epList"></div>
+  <button class="filebtn" id="gdBtn" style="display:none">☁️ Google Drive에서 선택 (영상·스크립트)</button>
+  <div id="gdProg">
+    <div id="gdBar"><div></div></div>
+    <span id="gdTxt"></span>
+  </div>
   <label class="filebtn" id="jBtn">📄 스크립트 추가 (sentences.json)
     <input type="file" id="jFile" accept=".json,application/json">
   </label>
@@ -138,7 +151,7 @@
   </label>
   <button id="startBtn" disabled>시작하기</button>
   <p>스크립트는 한 번 추가하면 이 기기에 저장되어 다음부터 목록에서 바로 고를 수 있습니다.
-  영상은 브라우저 보안상 접속할 때마다 다시 선택해야 합니다.
+  Google Drive에서 받은 영상도 기기에 저장되어 다음부터는 다시 내려받지 않습니다.
   반복 설정·구간 조정·진행 위치는 에피소드별로 자동 저장됩니다.</p>
 </div>
 
@@ -273,6 +286,139 @@ function renderLib() {
     box.appendChild(div);
   });
 }
+
+/* ---------- Google Drive 연동 ----------
+ * drive.file 권한: 사용자가 Picker에서 직접 고른 파일만 접근 가능(비민감 범위).
+ * 접근 제어는 Drive 폴더 공유 설정 그대로 따른다 — 공유받지 못한 파일은
+ * 로그인해도 목록에 나타나지 않는다. */
+const GD = {
+  CLIENT_ID: "__GD_CLIENT_ID__",
+  API_KEY: "__GD_API_KEY__",
+  token: null,
+};
+function gdConfigured() {
+  return !GD.CLIENT_ID.startsWith("__") && location.protocol.startsWith("http");
+}
+if (gdConfigured()) $("gdBtn").style.display = "";
+
+$("gdBtn").addEventListener("click", () => {
+  if (!window.google || !google.accounts || !window.gapi) {
+    return toast("Google 스크립트를 아직 불러오는 중입니다. 잠시 후 다시 눌러주세요");
+  }
+  gdAuth(() => gapi.load("picker", openPicker));
+});
+
+function gdAuth(cb) {
+  if (GD.token) return cb();
+  google.accounts.oauth2.initTokenClient({
+    client_id: GD.CLIENT_ID,
+    scope: "https://www.googleapis.com/auth/drive.file",
+    callback: r => { if (r.access_token) { GD.token = r.access_token; cb(); } },
+    error_callback: () => toast("Google 로그인이 취소되었습니다"),
+  }).requestAccessToken();
+}
+
+function openPicker() {
+  const mimes = "video/mp4,application/json";
+  const mine = new google.picker.DocsView()
+    .setIncludeFolders(true).setMimeTypes(mimes);
+  const shared = new google.picker.DocsView()
+    .setOwnedByMe(false).setIncludeFolders(true).setMimeTypes(mimes)
+    .setLabel("공유받은 파일");
+  new google.picker.PickerBuilder()
+    .enableFeature(google.picker.Feature.MULTISELECT_ENABLED)
+    .setOAuthToken(GD.token)
+    .setDeveloperKey(GD.API_KEY)
+    .addView(shared)
+    .addView(mine)
+    .setCallback(onPicked)
+    .build().setVisible(true);
+}
+
+async function onPicked(data) {
+  if (data.action !== google.picker.Action.PICKED) return;
+  for (const doc of data.docs) {
+    try {
+      if (/\.json$/i.test(doc.name) || doc.mimeType === "application/json") {
+        await gdLoadScript(doc);
+      } else {
+        await gdLoadVideo(doc);
+      }
+    } catch (e) {
+      hideProg();
+      toast("「" + doc.name + "」 불러오기 실패: " + (e.message || e));
+    }
+  }
+  checkReady();
+}
+
+async function gdFetch(id) {
+  const r = await fetch("https://www.googleapis.com/drive/v3/files/" + id + "?alt=media", {
+    headers: { Authorization: "Bearer " + GD.token },
+  });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r;
+}
+
+async function gdLoadScript(doc) {
+  const d = await (await gdFetch(doc.id)).json();
+  if (!d.sentences || !d.sentences.length) { toast("「" + doc.name + "」은 sentences.json 형식이 아닙니다"); return; }
+  d.title = d.title || doc.name.replace(/\.json$/i, "");
+  jData = d;
+  if (!libSave(d)) toast("저장 공간이 부족해 이번 접속에서만 사용됩니다");
+  renderLib();
+  checkReady();
+}
+
+async function gdLoadVideo(doc) {
+  let blob = await cacheGet(doc.id);
+  if (!blob) {
+    const res = await gdFetch(doc.id);
+    const total = +res.headers.get("Content-Length") || +doc.sizeBytes || 0;
+    const reader = res.body.getReader();
+    const chunks = [];
+    let got = 0;
+    showProg(doc.name, 0);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      got += value.length;
+      showProg(doc.name, total ? got / total : -1);
+    }
+    hideProg();
+    blob = new Blob(chunks, { type: doc.mimeType || "video/mp4" });
+    cachePut(doc.id, blob);  // 실패해도 재생에는 지장 없음
+  }
+  vURL = URL.createObjectURL(blob);
+  $("vBtn").classList.add("done");
+  $("vBtn").firstChild.textContent = "🎬 " + doc.name + " ✓";
+  checkReady();
+}
+
+/* 영상 기기 캐시: 같은 파일은 다음 방문 때 재다운로드하지 않는다 */
+async function cacheGet(id) {
+  try {
+    const hit = await (await caches.open("gd-videos")).match("/gdv/" + id);
+    return hit ? await hit.blob() : null;
+  } catch (e) { return null; }
+}
+async function cachePut(id, blob) {
+  try {
+    await (await caches.open("gd-videos")).put("/gdv/" + id, new Response(blob));
+  } catch (e) {}
+}
+
+function showProg(name, ratio) {
+  $("gdProg").style.display = "block";
+  if (ratio < 0) {
+    $("gdTxt").textContent = name + " 내려받는 중…";
+  } else {
+    $("gdBar").firstElementChild.style.width = (ratio * 100).toFixed(1) + "%";
+    $("gdTxt").textContent = name + "  " + Math.round(ratio * 100) + "%";
+  }
+}
+function hideProg() { $("gdProg").style.display = "none"; }
 
 /* ---------- 파일 로드 ---------- */
 let vURL = null, jData = null;
